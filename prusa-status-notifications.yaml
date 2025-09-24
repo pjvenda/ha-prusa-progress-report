@@ -1,0 +1,271 @@
+alias: 3D Printer - Status notifications
+description: ""
+triggers:
+  - entity_id: sensor.prusamk4
+    from: idle
+    to: printing
+    id: print_start
+    trigger: state
+    alias: Print started (Idle to Printing)
+  - id: print_start_zero
+    value_template: |
+      {{ is_state('sensor.prusamk4', 'printing')
+         and (states('sensor.prusamk4_progress') | int(0) == 0) }}
+    trigger: template
+    alias: Print started (progress=0%)
+  - id: hourly_progress
+    value_template: >
+      {% set start = states('sensor.prusamk4_print_start') if
+      states('sensor.prusamk4_print_start') not in ['', 'unknown',
+      'unavailable'] else states('input_datetime.prusa_print_start') %} {% set
+      hour = ((as_timestamp(now()) - as_timestamp(start)) // 3600) | int %} {%
+      if hour > (states('input_number.prusa_last_hour_notifications') | int) %}
+      True {% else %} False {% endif %}
+    trigger: template
+    alias: Print time increased by 1h
+  - entity_id: sensor.prusamk4
+    from: printing
+    to: finished
+    for:
+      seconds: 10
+    id: print_end
+    trigger: state
+    alias: Print completed+10s (printing to finished)
+  - alias: Print completed+10s (progress=100%)
+    id: print_end_idle
+    value_template: |
+      {{ is_state('sensor.prusamk4', 'idle')
+         and (states('sensor.prusamk4_progress') | int(0) == 100) }}
+    trigger: template
+    for:
+      seconds: 10
+  - entity_id: sensor.prusamk4
+    to: stopped
+    id: print_stopped
+    trigger: state
+    alias: Print stopped
+actions:
+  - choose:
+      - conditions:
+          - condition: or
+            conditions:
+              - condition: trigger
+                id: print_start
+              - condition: trigger
+                id: print_start_zero
+            alias: Trigger by print_start or print_start_zero
+          - condition: state
+            entity_id: input_boolean.prusamk4_print_started
+            state: "off"
+            alias: Run branch only once (check prusamk4_print_started boolean)
+        sequence:
+          - delay:
+              hours: 0
+              minutes: 0
+              seconds: 10
+              milliseconds: 0
+          - variables:
+              start: >-
+                {{ (states('sensor.prusamk4_print_start') if
+                states('sensor.prusamk4_print_start') not in
+                ['unknown','unavailable',''] else now()) | as_datetime }}
+              finish: >-
+                {{ (states('sensor.prusamk4_print_finish') if
+                states('sensor.prusamk4_print_finish') not in
+                ['unknown','unavailable',''] else now()) | as_datetime }}
+              remaining_h: >-
+                {{ ((as_timestamp(finish) - as_timestamp(now())) // 3600) |
+                int(0) }}
+              remaining_m: >-
+                {{ (( (as_timestamp(finish) - as_timestamp(now())) % 3600 ) //
+                60) | int(0) }}
+              job: "{{ states('sensor.prusamk4_filename') }}"
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.prusamk4_print_started
+            alias: Set lock print_started (true)
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.prusamk4_print_ended
+            alias: Release lock print_ended (false)
+          - action: input_datetime.set_datetime
+            alias: set print start timestamp
+            target:
+              entity_id: input_datetime.prusa_print_start
+            data:
+              datetime: "{{ as_datetime(start) }}"
+          - action: input_datetime.set_datetime
+            alias: set print finish timestamp
+            target:
+              entity_id: input_datetime.prusa_print_finish
+            data:
+              datetime: "{{ as_datetime(finish) }}"
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.prusa_last_hour_notifications
+            data:
+              value: 0
+            alias: Reset print hour notification counter
+          - action: camera.snapshot
+            target:
+              entity_id: camera.prusamk4_preview
+            data:
+              filename: /config/www/snapshots/prusa_start_preview.jpg
+            alias: Pull preview snapshot
+          - delay: "00:00:02"
+          - action: notify.mobile_app_<android>
+            data:
+              title: ▶️ Print Started Details
+              message: >
+                Print started: {{ job }} at {{ now().strftime('%H:%M') }} | {%
+                if remaining_h >=0 and remaining_m >=0 -%}Estimated: {{
+                remaining_h }}h {{ remaining_m }}m {% else -%}No estimate yet {%
+                endif -%}
+          - action: notify.mobile_app_<android>
+            data:
+              title: ▶️ Print Started Preview
+              message: ""
+              data:
+                image: >-
+                  https://<internal_url>:8123/local/snapshots/prusa_start_preview.jpg                    
+        alias: Print started
+      - conditions:
+          - condition: trigger
+            id: hourly_progress
+          - condition: state
+            entity_id: sensor.prusamk4
+            state: printing
+        sequence:
+          - variables:
+              start: >-
+                {{ (states('sensor.prusamk4_print_start') if
+                states('sensor.prusamk4_print_start') not in
+                ['unknown','unavailable',''] else
+                states('input_datetime.prusa_print_start'))|as_datetime }}
+              elapsed_h: "{{ (as_timestamp(now()) - as_timestamp(start)) | int // 3600 }}"
+              finish: >-
+                {{ (states('sensor.prusamk4_print_finish') if
+                states('sensor.prusamk4_print_finish') not in
+                ['unknown','unavailable',''] else
+                states('input_datetime.prusa_print_finish'))|as_datetime }}
+              progress: "{{ states('sensor.prusamk4_progress') | int(0) }}"
+              remaining_h: >-
+                {{ ((as_timestamp(finish) - as_timestamp(now())) // 3600) |
+                int(0) }}
+              remaining_m: >-
+                {{ (((as_timestamp(finish) - as_timestamp(now())) % 3600 ) //
+                60) | int(0) }}
+              job: "{{ states('sensor.prusamk4_filename') }}"
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.prusa_last_hour_notifications
+            data:
+              value: "{{ elapsed_h }}"
+          - action: input_datetime.set_datetime
+            alias: Update print finish timestamp
+            target:
+              entity_id: input_datetime.prusa_print_finish
+            data:
+              datetime: "{{ as_datetime(finish) }}"
+          - action: script.3d_printer_take_snapshot
+            metadata: {}
+            data:
+              filename: prusa_progress_{{ elapsed_h }}h.jpg
+          - action: notify.mobile_app_<android>
+            data:
+              title: ⏳ Print Progress - {{ elapsed_h }}h | {{ progress }}%
+              message: "Remaining: {{ remaining_h }}h {{ remaining_m }}m"
+              data:
+                image: >-
+                  https://<internal_url>:8123/local/snapshots/prusa_progress_{{
+                  elapsed_h }}h.jpg
+        alias: Hourly progress report
+      - conditions:
+          - condition: or
+            conditions:
+              - condition: trigger
+                id: print_end
+              - condition: trigger
+                id: print_end_idle
+            alias: Triggered by print_end and print_end_idle
+          - condition: state
+            entity_id: input_boolean.prusamk4_print_ended
+            state: "off"
+            alias: Run branch only once (check prusamk4_print_ended boolean)
+        sequence:
+          - variables:
+              start: "{{ states('input_datetime.prusa_print_start')|as_datetime }}"
+              elapsed_h: >-
+                {{ ((as_timestamp(now()) - as_timestamp(start)) // 3600)|int(0)
+                }}
+              elapsed_m: >-
+                {{ (((as_timestamp(now()) - as_timestamp(start)) % 3600) /
+                60)|int(0) }}
+              job: "{{ states('sensor.prusamk4_filename') }}"
+              finish: "{{ now() }}"
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.prusamk4_print_ended
+            alias: Set lock print_ended (true)
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.prusamk4_print_started
+            alias: Release lock print_started (false)
+            data: {}
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.prusa_last_hour_notifications
+            data:
+              value: 0
+          - action: script.3d_printer_take_snapshot
+            metadata: {}
+            data:
+              filename: prusa_completed.jpg
+          - action: notify.mobile_app_<android>
+            data:
+              title: ✅ Print Completed
+              message: >
+                Print completed successfully at {{ now().strftime('%H:%M') }} |
+                Elapsed: {{ elapsed_h }}h {{ elapsed_m }}m
+              data:
+                image: >-
+                  https://<internal_url>:8123/local/snapshots/prusa_completed.jpg
+        alias: Print completed
+      - conditions:
+          - condition: trigger
+            id: print_stopped
+        sequence:
+          - variables:
+              start: "{{ states('input_datetime.prusa_print_start') | as_datetime }}"
+              elapsed_h: "{{ (as_timestamp(now()) - as_timestamp(start)) // 3600 }}"
+              elapsed_m: >-
+                {{ (((as_timestamp(now()) - as_timestamp(start)) % 3600) / 60)
+                }}
+              progress: "{{ states('sensor.prusamk4_progress') | int }}"
+          - action: input_boolean.turn_off
+            target:
+              entity_id:
+                - input_boolean.prusamk4_print_started
+                - input_boolean.prusamk4_print_ended
+            alias: Clear both lock booleans
+            data: {}
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.prusa_last_hour_notifications
+            data:
+              value: 0
+          - action: script.3d_printer_take_snapshot
+            metadata: {}
+            data:
+              filename: prusa_stopped.jpg
+          - action: notify.mobile_app_<android>
+            data:
+              title: ❌ Print Stopped
+              message: >
+                Print stopped at {{ now().strftime('%H:%M') }} | Elapsed: {{
+                elapsed_h|int }}h {{ elapsed_m|int }}m / {{ progress }}%
+              data:
+                image: >-
+                  https://<internal_url>:8123/local/snapshots/prusa_stopped.jpg
+        alias: Print stopped
+mode: queued
