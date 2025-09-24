@@ -1,0 +1,34 @@
+######################################
+# input_boolean
+######################################
+input_boolean:
+  prusamk4_print_started:
+    name: "prusamk4_print_started"
+  prusamk4_print_ended:
+    name: "prusamk4_print_ended"
+
+######################################
+# input_datetime
+######################################
+input_datetime:
+  prusa_print_start:
+    name: "prusa_print_start"
+    has_date: true
+    has_time: true
+    icon: mdi:printer-3d-nozzle
+  prusa_print_finish:
+    name: "prusa_print_finish"
+    has_date: true
+    has_time: true
+    icon: mdi:printer-3d-nozzle-off
+
+######################################
+# input_number
+######################################
+input_number:
+  prusa_last_hour_notifications:
+    name: "3D Printer Last Prusa Print Hour Notified"
+    min: 0
+    max: 100
+    step: 1
+    mode: box
